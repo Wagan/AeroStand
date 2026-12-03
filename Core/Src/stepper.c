@@ -149,7 +149,7 @@ static stepper_status_t move_impl(uint8_t axis, uint32_t steps, uint8_t dir, uin
   uint32_t arr     = period - 1UL;
   uint32_t ccr     = period / 2UL;                            /* скважность ~50% */
 
-  /* Направление до первого импульса (MP8825: setup DIR >= 200 нс). */
+  /* Направление до первого импульса (DRV8825: setup DIR >= 200 нс). */
   HAL_GPIO_WritePin(h->dir_port, h->dir_pin, dir ? GPIO_PIN_SET : GPIO_PIN_RESET);
   for (volatile uint32_t i = 0; i < 50U; i++) {
     __NOP();                                                  /* ~1 мкс @168 МГц */

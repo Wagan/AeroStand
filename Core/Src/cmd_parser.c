@@ -7,6 +7,7 @@
 #include "usbd_cdc_if.h"
 #include "fmt.h"
 #include "scenario.h"
+#include "version.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -104,6 +105,22 @@ static void reply_err(const char *text)
   tx_put("ERR ");
   tx_put(text);
   tx_put("\n");
+}
+
+/* Текст ошибки оси (как в ERR ...). */
+static const char *stepper_err_text(stepper_status_t s)
+{
+  switch (s) {
+    case STEPPER_ERR_AXIS:     return "AXIS";
+    case STEPPER_ERR_STEPS:    return "STEPS";
+    case STEPPER_ERR_DIR:      return "DIR";
+    case STEPPER_ERR_FREQ:     return "FREQ";
+    case STEPPER_ERR_BUSY:     return "BUSY";
+    case STEPPER_ERR_DISABLED: return "DISABLED";
+    case STEPPER_ERR_LIMIT:    return "LIMIT";
+    case STEPPER_ERR_PARAM:    return "VALUE";
+    default:                   return "INTERNAL";
+  }
 }
 
 static void reply_stepper_err(stepper_status_t s)
@@ -214,6 +231,25 @@ static int get_axis(const char *s, uint8_t *axis)
   return 1;
 }
 
+/* Номер оси или ALL (*all = 1); при ошибке отвечает ERR AXIS и возвращает 0. */
+static int get_axis_or_all(char *s, uint8_t *axis, uint8_t *all)
+{
+  char up[4];
+  size_t i = 0;
+  while (s[i] != '\0' && i < sizeof(up) - 1U) {
+    up[i] = (char)toupper((unsigned char)s[i]);
+    i++;
+  }
+  up[i] = '\0';
+  if (s[i] == '\0' && strcmp(up, "ALL") == 0) {
+    *all  = 1;
+    *axis = 0;
+    return 1;
+  }
+  *all = 0;
+  return get_axis(s, axis);
+}
+
 void cmd_execute(char *line)
 {
   char *tok[MAX_TOKENS];
@@ -263,15 +299,20 @@ void cmd_execute(char *line)
     }
   }
   else if (strcmp(cmd, "ENABLE") == 0 || strcmp(cmd, "DISABLE") == 0 || strcmp(cmd, "STOP") == 0) {
+    uint8_t all;
     if (n != 2U) { reply_err("ARGS"); return; }
-    if (!get_axis(tok[1], &axis)) { return; }
-    stepper_status_t s;
-    if (cmd[0] == 'E') {
-      s = stepper_enable(axis);
-    } else if (cmd[0] == 'D') {
-      s = stepper_disable(axis);
-    } else {
-      s = stepper_stop(axis);
+    if (!get_axis_or_all(tok[1], &axis, &all)) { return; }
+    stepper_status_t s = STEPPER_OK;
+    for (uint8_t a = all ? 0U : axis; a < (all ? STEPPER_AXES : axis + 1U); a++) {
+      stepper_status_t r;
+      if (cmd[0] == 'E') {
+        r = stepper_enable(a);
+      } else if (cmd[0] == 'D') {
+        r = stepper_disable(a);
+      } else {
+        r = stepper_stop(a);
+      }
+      if (r != STEPPER_OK && s == STEPPER_OK) { s = r; }
     }
     if (s == STEPPER_OK) { tx_put("OK\n"); } else { reply_stepper_err(s); }
   }
@@ -340,8 +381,20 @@ void cmd_execute(char *line)
     if (s == STEPPER_OK) { tx_put("OK\n"); } else { reply_stepper_err(s); }
   }
   else if (strcmp(cmd, "ZERO") == 0) {
+    uint8_t all;
     if (n != 2U) { reply_err("ARGS"); return; }
-    if (!get_axis(tok[1], &axis)) { return; }
+    if (!get_axis_or_all(tok[1], &axis, &all)) { return; }
+    if (all) {
+      /* Все или ничего: если хоть одна ось движется - ни одну не обнуляем. */
+      for (uint8_t a = 0; a < STEPPER_AXES; a++) {
+        if (stepper_is_busy(a)) { reply_err("BUSY"); return; }
+      }
+      for (uint8_t a = 0; a < STEPPER_AXES; a++) {
+        (void)stepper_set_zero(a);
+      }
+      tx_put("OK\n");
+      return;
+    }
     stepper_status_t s = stepper_set_zero(axis);
     if (s == STEPPER_OK) { tx_put("OK\n"); } else { reply_stepper_err(s); }
   }
@@ -375,6 +428,55 @@ void cmd_execute(char *line)
     if (n != 1U) { reply_err("ARGS"); return; }
     (void)snprintf(buf, sizeof(buf), "SCOUNT %lu\n", (unsigned long)scenario_count());
     tx_put(buf);
+  }
+  else if (strcmp(cmd, "VERSION") == 0) {
+    if (n != 1U) { reply_err("ARGS"); return; }
+    tx_put(AEROSTAND_NAME " " AEROSTAND_VERSION "\n");
+  }
+  else if (strcmp(cmd, "AXES") == 0) {
+    char buf[16];
+    if (n != 1U) { reply_err("ARGS"); return; }
+    (void)snprintf(buf, sizeof(buf), "%u\n", (unsigned)STEPPER_AXES);
+    tx_put(buf);
+  }
+  else if (strcmp(cmd, "SPROGRESS") == 0) {
+    char buf[48];
+    if (n != 1U) { reply_err("ARGS"); return; }
+    switch (scenario_get_state()) {
+      case SCENARIO_STATE_RUNNING:
+        (void)snprintf(buf, sizeof(buf), "RUNNING %lu %lu\n",
+                       (unsigned long)scenario_get_elapsed_ms(),
+                       (unsigned long)scenario_get_total_ms());
+        break;
+      case SCENARIO_STATE_DONE:
+        (void)snprintf(buf, sizeof(buf), "DONE\n");
+        break;
+      case SCENARIO_STATE_ABORT:
+        (void)snprintf(buf, sizeof(buf), "ABORT %s %u\n",
+                       stepper_err_text(scenario_get_abort_status()),
+                       (unsigned)scenario_get_abort_axis());
+        break;
+      default:
+        (void)snprintf(buf, sizeof(buf), "IDLE\n");
+        break;
+    }
+    tx_put(buf);
+  }
+  else if (strcmp(cmd, "SPOS") == 0) {
+    char buf[64];
+    size_t len = 0;
+    if (n != 1U) { reply_err("ARGS"); return; }
+    for (uint8_t a = 0; a < STEPPER_AXES; a++) {
+      char ang[16];
+      fmt_fixed(ang, sizeof(ang), stepper_get_angle(a), 1U, 0);
+      len += (size_t)snprintf(buf + len, sizeof(buf) - len, (a == 0U) ? "%s" : " %s", ang);
+    }
+    (void)snprintf(buf + len, sizeof(buf) - len, "\n");
+    tx_put(buf);
+  }
+  else if (strcmp(cmd, "GYRO") == 0) {
+    if (n != 1U) { reply_err("ARGS"); return; }
+    reply_err("NO_GYRO");                 /* L3GD20 пока не инициализирован */
   }
   else if (strcmp(cmd, "PINTEST") == 0) {
     long pulses = 200;

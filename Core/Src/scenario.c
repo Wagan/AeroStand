@@ -21,6 +21,9 @@ static uint32_t  cur_time_ms;
 static uint8_t   event;
 static uint8_t   err_axis;
 static float     err_angle;
+static scenario_state_t state;
+static uint8_t          abort_axis;
+static stepper_status_t abort_status;
 
 scenario_status_t scenario_clear(void)
 {
@@ -28,6 +31,7 @@ scenario_status_t scenario_clear(void)
     return SCENARIO_ERR_BUSY;
   }
   kf_count = 0;
+  state    = SCENARIO_STATE_IDLE;
   return SCENARIO_OK;
 }
 
@@ -85,12 +89,14 @@ scenario_status_t scenario_start(void)
   cur_time_ms = 0;
   start_tick  = HAL_GetTick();
   running     = 1;
+  state       = SCENARIO_STATE_RUNNING;
   return SCENARIO_OK;
 }
 
 void scenario_stop(void)
 {
   running     = 0;
+  state       = SCENARIO_STATE_IDLE;
   cur_time_ms = 0;
   for (uint8_t a = 0; a < STEPPER_AXES; a++) {
     (void)stepper_stop(a);
@@ -110,6 +116,31 @@ uint32_t scenario_count(void)
 uint32_t scenario_get_time_ms(void)
 {
   return running ? cur_time_ms : 0U;
+}
+
+uint32_t scenario_get_elapsed_ms(void)
+{
+  return scenario_get_time_ms();
+}
+
+uint32_t scenario_get_total_ms(void)
+{
+  return (kf_count > 0U) ? kf[kf_count - 1U].time_ms : 0U;
+}
+
+scenario_state_t scenario_get_state(void)
+{
+  return state;
+}
+
+uint8_t scenario_get_abort_axis(void)
+{
+  return abort_axis;
+}
+
+stepper_status_t scenario_get_abort_status(void)
+{
+  return abort_status;
 }
 
 uint8_t scenario_take_event(void)
@@ -188,7 +219,10 @@ void scenario_update(void)
     if (s != STEPPER_OK && s != STEPPER_ERR_BUSY) {
       /* Драйвер выключили, пределы изменили и т.п. - прерываем сценарий. */
       scenario_stop();
-      event = SCENARIO_EVENT_ABORT;
+      state        = SCENARIO_STATE_ABORT;
+      abort_axis   = a;
+      abort_status = s;
+      event        = SCENARIO_EVENT_ABORT;
       return;
     }
   }
@@ -196,6 +230,7 @@ void scenario_update(void)
   if (finished_time && all_settled) {
     running     = 0;
     cur_time_ms = 0;
+    state       = SCENARIO_STATE_DONE;
     event       = SCENARIO_EVENT_DONE;
   }
 }

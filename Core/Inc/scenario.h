@@ -28,6 +28,14 @@ typedef enum {
   SCENARIO_ERR_LIMIT      /* угол точки вне пределов оси (см. scenario_get_error_*) */
 } scenario_status_t;
 
+/** Состояние сценария для SPROGRESS. */
+typedef enum {
+  SCENARIO_STATE_IDLE = 0,  /* не запускался, остановлен SSTOP или очищен SCLEAR */
+  SCENARIO_STATE_RUNNING,
+  SCENARIO_STATE_DONE,      /* отработал до конца */
+  SCENARIO_STATE_ABORT      /* прерван ошибкой оси (см. scenario_get_abort_*) */
+} scenario_state_t;
+
 /** События для протокола (scenario_take_event). */
 #define SCENARIO_EVENT_NONE   0U
 #define SCENARIO_EVENT_DONE   1U    /* прошёл все точки и дошёл до конца */
@@ -66,6 +74,19 @@ void scenario_update(void);
 
 /** Вернуть событие (SCENARIO_EVENT_*) и сбросить его. */
 uint8_t scenario_take_event(void);
+
+/** Состояние: держится до следующего SRUN, SSTOP или SCLEAR. */
+scenario_state_t scenario_get_state(void);
+
+/** Прошло от старта, мс (0, если не идёт; не больше scenario_get_total_ms()). */
+uint32_t scenario_get_elapsed_ms(void);
+
+/** Длительность сценария (время последней точки), мс; 0 - сценарий пуст. */
+uint32_t scenario_get_total_ms(void);
+
+/** После SCENARIO_STATE_ABORT: ось и ошибка оси, прервавшие сценарий. */
+uint8_t          scenario_get_abort_axis(void);
+stepper_status_t scenario_get_abort_status(void);
 
 /** После SCENARIO_ERR_LIMIT: ось и угол, нарушившие предел. */
 uint8_t scenario_get_error_axis(void);

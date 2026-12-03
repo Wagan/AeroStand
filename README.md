@@ -4,7 +4,7 @@ Educational HIL test bench for flight controller firmware and control surface te
 
 - **Автор:** Vagan Sarukhanov
 - **Плата:** STM32F429I-DISC1 (STM32F429ZIT6)
-- **Приводы:** 3× NEMA17 via MP8825 (STEP/DIR/EN)
+- **Приводы:** 3× NEMA17 via DRV8825 (STEP/DIR/EN)
 
 ## Тактирование
 
@@ -46,7 +46,7 @@ STEP-пины — на каналах таймеров (PWM / прерывани
 | 2 | DIR2 | PG2 | GPIO Output, старт = 0 |
 | 2 | EN2 | PG3 | GPIO Output, старт = 1 (драйвер выключен) |
 
-Уровень EN=1 соответствует выключенному драйверу (активный уровень EN у MP8825 — низкий).
+Уровень EN=1 соответствует выключенному драйверу (активный уровень EN у DRV8825 — низкий).
 Таймеры TIM3/TIM4/TIM9 в режиме PWM; управление — модуль `stepper` (T2).
 
 ## Command Protocol
@@ -74,6 +74,7 @@ STEP-пины — на каналах таймеров (PWM / прерывани
 | SRUN | `SRUN` | Запустить сценарий (все оси автоматически ENABLE) |
 | SSTOP | `SSTOP` | Остановить сценарий и импульсы осей |
 | SCOUNT | `SCOUNT` | Число загруженных точек: `SCOUNT <n>` |
+| PINTEST | `PINTEST <axis> [pulses]` | Диагностика: pulses (по умолчанию 200, 1..2000) импульсов STEP вручную через GPIO, без таймера; DIR=0, EN=LOW на время теста. Блокирует ~2 мс/импульс |
 
 ### Ответы (МК → ПК)
 
@@ -87,6 +88,7 @@ STEP-пины — на каналах таймеров (PWM / прерывани
 | SCENARIO DONE | `SCENARIO DONE` | Сценарий отработан полностью (асинхронно) |
 | SCENARIO ABORT | `SCENARIO ABORT` | Сценарий прерван ошибкой (например, драйвер оси выключили) |
 | PONG | `PONG` | Ответ на PING |
+| PINTEST | `PINTEST <axis> <pulses> STEP=<OK\|FAIL> DIR=<OK\|FAIL> EN=<OK\|FAIL>` | Итог PINTEST; FAIL — уровень на ножке (IDR) не совпал с записанным (замыкание/нагрузка на пине) |
 
 `pos` — знаковый счётчик шагов: dir=1 прибавляет, dir=0 убавляет; обнуляется при включении МК.
 `angle` = (`pos` − zero_offset) / steps_per_degree (до калибровки 1 шаг = 1 градус).

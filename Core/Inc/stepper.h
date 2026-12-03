@@ -14,6 +14,12 @@
 #define STEPPER_AXES        3U
 #define STEPPER_FREQ_MIN    1U      /* Гц */
 #define STEPPER_FREQ_MAX    5000U   /* Гц */
+#define STEPPER_PINTEST_MAX 2000U   /* импульсов за один PINTEST (~4 с) */
+
+/* Биты результата stepper_pin_test(): уровень на ножке (IDR) не совпал с записанным. */
+#define STEPPER_FAULT_STEP  0x01U
+#define STEPPER_FAULT_DIR   0x02U
+#define STEPPER_FAULT_EN    0x04U
 
 typedef enum {
   STEPPER_OK = 0,
@@ -118,5 +124,14 @@ float stepper_get_angle(uint8_t axis);
 /** Калибровочный коэффициент и пределы (для ответов об ошибках). */
 float stepper_get_calibration(uint8_t axis);
 void  stepper_get_limits(uint8_t axis, float *min_deg, float *max_deg);
+
+/**
+  * Диагностика (блокирующая, ~2 мс на импульс): STEP временно переводится
+  * в режим GPIO и дёргается вручную, без таймера; DIR=0, EN=LOW на время
+  * теста. Каждое переключение STEP/DIR/EN проверяется чтением IDR, сбои -
+  * биты STEPPER_FAULT_* в *fault. После теста STEP возвращается таймеру,
+  * EN - в прежнее состояние, pos уменьшается на pulses.
+  */
+stepper_status_t stepper_pin_test(uint8_t axis, uint32_t pulses, uint8_t *fault);
 
 #endif /* STEPPER_H */

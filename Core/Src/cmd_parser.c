@@ -376,6 +376,26 @@ void cmd_execute(char *line)
     (void)snprintf(buf, sizeof(buf), "SCOUNT %lu\n", (unsigned long)scenario_count());
     tx_put(buf);
   }
+  else if (strcmp(cmd, "PINTEST") == 0) {
+    long pulses = 200;
+    uint8_t fault;
+    char buf[64];
+    if (n != 2U && n != 3U) { reply_err("ARGS"); return; }
+    if (!get_axis(tok[1], &axis)) { return; }
+    if (n == 3U && (!parse_long(tok[2], &pulses) || pulses <= 0 || pulses > (long)STEPPER_PINTEST_MAX)) {
+      reply_err("STEPS");
+      return;
+    }
+    if (scenario_is_running()) { reply_err("BUSY"); return; }
+    stepper_status_t s = stepper_pin_test(axis, (uint32_t)pulses, &fault);
+    if (s != STEPPER_OK) { reply_stepper_err(s); return; }
+    (void)snprintf(buf, sizeof(buf), "PINTEST %u %lu STEP=%s DIR=%s EN=%s\n",
+                   (unsigned)axis, (unsigned long)pulses,
+                   (fault & STEPPER_FAULT_STEP) ? "FAIL" : "OK",
+                   (fault & STEPPER_FAULT_DIR)  ? "FAIL" : "OK",
+                   (fault & STEPPER_FAULT_EN)   ? "FAIL" : "OK");
+    tx_put(buf);
+  }
   else {
     reply_err("UNKNOWN COMMAND");
   }

@@ -35,6 +35,9 @@ typedef struct {
   uint16_t           dir_pin;
   GPIO_TypeDef      *en_port;
   uint16_t           en_pin;
+  GPIO_TypeDef      *step_port;
+  uint16_t           step_pin;
+  uint8_t            step_af;          /* GPIO_AFx_TIMy для возврата пина таймеру */
 } axis_hw_t;
 
 typedef struct {
@@ -56,11 +59,11 @@ typedef struct {
 
 static const axis_hw_t hw[STEPPER_AXES] = {
   { &htim3, TIM_CHANNEL_1, HAL_TIM_ACTIVE_CHANNEL_1, TIM_FLAG_CC1, TIM_CLK_APB1_MHZ,
-    DIR0_GPIO_Port, DIR0_Pin, EN0_GPIO_Port, EN0_Pin },
+    DIR0_GPIO_Port, DIR0_Pin, EN0_GPIO_Port, EN0_Pin, STEP0_GPIO_Port, STEP0_Pin, GPIO_AF2_TIM3 },
   { &htim4, TIM_CHANNEL_2, HAL_TIM_ACTIVE_CHANNEL_2, TIM_FLAG_CC2, TIM_CLK_APB1_MHZ,
-    DIR1_GPIO_Port, DIR1_Pin, EN1_GPIO_Port, EN1_Pin },
+    DIR1_GPIO_Port, DIR1_Pin, EN1_GPIO_Port, EN1_Pin, STEP1_GPIO_Port, STEP1_Pin, GPIO_AF2_TIM4 },
   { &htim9, TIM_CHANNEL_1, HAL_TIM_ACTIVE_CHANNEL_1, TIM_FLAG_CC1, TIM_CLK_APB2_MHZ,
-    DIR2_GPIO_Port, DIR2_Pin, EN2_GPIO_Port, EN2_Pin },
+    DIR2_GPIO_Port, DIR2_Pin, EN2_GPIO_Port, EN2_Pin, STEP2_GPIO_Port, STEP2_Pin, GPIO_AF3_TIM9 },
 };
 
 static axis_state_t st[STEPPER_AXES];
@@ -371,6 +374,75 @@ int32_t stepper_steps_to_angle(uint8_t axis, float angle_deg)
   }
   int32_t target = (int32_t)(target_f + (target_f >= 0.0f ? 0.5f : -0.5f)) + st[axis].zero_offset;
   return target - st[axis].pos;
+}
+
+/* ---- Диагностика: ручные импульсы STEP через GPIO ------------------------ */
+
+/* Установить пин и проверить, что на ножке (IDR) тот же уровень. */
+static uint8_t pin_set_check(GPIO_TypeDef *port, uint16_t pin, GPIO_PinState v)
+{
+  HAL_GPIO_WritePin(port, pin, v);
+  for (volatile uint32_t i = 0; i < 20U; i++) {
+    __NOP();                                  /* дать уровню установиться */
+  }
+  return (HAL_GPIO_ReadPin(port, pin) == v) ? 1U : 0U;
+}
+
+stepper_status_t stepper_pin_test(uint8_t axis, uint32_t pulses, uint8_t *fault)
+{
+  *fault = 0;
+  if (axis >= STEPPER_AXES) {
+    return STEPPER_ERR_AXIS;
+  }
+  if (pulses == 0U || pulses > STEPPER_PINTEST_MAX) {
+    return STEPPER_ERR_STEPS;
+  }
+  if (st[axis].busy) {
+    return STEPPER_ERR_BUSY;
+  }
+
+  const axis_hw_t *h = &hw[axis];
+  GPIO_InitTypeDef g = {0};
+
+  /* STEP: отобрать пин у таймера -> обычный выход, LOW. */
+  HAL_GPIO_WritePin(h->step_port, h->step_pin, GPIO_PIN_RESET);
+  g.Pin   = h->step_pin;
+  g.Mode  = GPIO_MODE_OUTPUT_PP;
+  g.Pull  = GPIO_NOPULL;
+  g.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(h->step_port, &g);
+
+  /* DIR и EN: проверить, что ножки реально переключаются в обе стороны. */
+  if (!pin_set_check(h->dir_port, h->dir_pin, GPIO_PIN_SET) ||
+      !pin_set_check(h->dir_port, h->dir_pin, GPIO_PIN_RESET)) {
+    *fault |= STEPPER_FAULT_DIR;
+  }
+  if (!pin_set_check(h->en_port, h->en_pin, GPIO_PIN_SET) ||
+      !pin_set_check(h->en_port, h->en_pin, GPIO_PIN_RESET)) {   /* EN=LOW: включён */
+    *fault |= STEPPER_FAULT_EN;
+  }
+  HAL_Delay(2);                               /* DRV8825: выход из сна до 1.7 мс */
+
+  for (uint32_t i = 0; i < pulses; i++) {
+    if (!pin_set_check(h->step_port, h->step_pin, GPIO_PIN_SET)) {
+      *fault |= STEPPER_FAULT_STEP;
+    }
+    HAL_Delay(1);
+    if (!pin_set_check(h->step_port, h->step_pin, GPIO_PIN_RESET)) {
+      *fault |= STEPPER_FAULT_STEP;
+    }
+    HAL_Delay(1);
+  }
+  st[axis].pos      -= (int32_t)pulses;       /* DIR=0 -> позиция убывает */
+  st[axis].dir       = 0;
+  st[axis].dir_valid = 1;
+
+  /* Вернуть STEP таймеру (как в HAL_TIM_MspPostInit), EN - как было. */
+  g.Mode      = GPIO_MODE_AF_PP;
+  g.Alternate = h->step_af;
+  HAL_GPIO_Init(h->step_port, &g);
+  HAL_GPIO_WritePin(h->en_port, h->en_pin, st[axis].enabled ? GPIO_PIN_RESET : GPIO_PIN_SET);
+  return STEPPER_OK;
 }
 
 /**

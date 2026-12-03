@@ -4,8 +4,8 @@
   *
   * Раскладка (Font16: 11x16 px, 21 символ в строке):
   *
-  *   y=6    "AeroStand v0.1"   (Font20, по центру);
-  *          при воспроизведении сценария "AeroStand v0.1  PLAY 03.2s" (Font12)
+  *   y=6    "AeroStand v<AEROSTAND_VERSION>"   (Font20, по центру);
+  *          при воспроизведении сценария "AeroStand v1.0.0  PLAY 03.2s" (Font12)
   *   y=30   ----------------
   *   y=36+86*k  Axis k  <ENABLED|DISABLED>  <IDLE|MOVING|--->
   *   y+22       ang:<+15.3> pos:<+306>   (угол, град; позиция, шаги)
@@ -17,6 +17,7 @@
 #include "stepper.h"
 #include "fmt.h"
 #include "scenario.h"
+#include "version.h"
 #include "main.h"
 #include "usbd_def.h"
 #include "stm32f429i_discovery_lcd.h"
@@ -57,6 +58,9 @@ extern USBD_HandleTypeDef hUsbDeviceHS;
 #define X_USB           (MARGIN_X + 5U * CHAR_W)     /* после "USB: " */
 
 #define FIELD_MAX       32U
+
+/* Заголовок: версия та же, что в ответе VERSION. Font20: 16 симв. = 224 px <= 240. */
+#define LCD_TITLE       "AeroStand v" AEROSTAND_VERSION
 
 /* Кэш показанного значения поля: перерисовка только при изменении. */
 typedef struct {
@@ -117,7 +121,7 @@ static void draw_frame(void)
 
   BSP_LCD_SetFont(&Font20);
   BSP_LCD_SetTextColor(COLOR_TITLE);
-  BSP_LCD_DisplayStringAt(0, 6, (uint8_t *)"AeroStand v0.1", CENTER_MODE);
+  BSP_LCD_DisplayStringAt(0, 6, (uint8_t *)LCD_TITLE, CENTER_MODE);
 
   BSP_LCD_SetFont(FONT);
   BSP_LCD_SetTextColor(COLOR_LINE);
@@ -140,7 +144,7 @@ static void draw_frame(void)
   hdr_play = 0;
 }
 
-/* Заголовок: обычный (Font20) либо "AeroStand v0.1  PLAY SS.Ts" (Font12) во время сценария. */
+/* Заголовок: обычный (Font20) либо "AeroStand v<версия>  PLAY SS.Ts" (Font12) во время сценария. */
 static void update_header(void)
 {
   uint8_t play = scenario_is_running();
@@ -153,17 +157,17 @@ static void update_header(void)
     if (!play) {
       BSP_LCD_SetFont(&Font20);
       BSP_LCD_SetTextColor(COLOR_TITLE);
-      BSP_LCD_DisplayStringAt(0, 6, (uint8_t *)"AeroStand v0.1", CENTER_MODE);
+      BSP_LCD_DisplayStringAt(0, 6, (uint8_t *)LCD_TITLE, CENTER_MODE);
       BSP_LCD_SetFont(FONT);
     }
   }
   if (play) {
-    char buf[FIELD_MAX + 1U];
+    char buf[48];                    /* с запасом под любую t; draw_field обрежет до поля */
     uint32_t t = scenario_get_time_ms();
-    (void)snprintf(buf, sizeof(buf), "AeroStand v0.1  PLAY %02lu.%lus",
+    (void)snprintf(buf, sizeof(buf), LCD_TITLE "  PLAY %02lu.%lus",
                    (unsigned long)(t / 1000U), (unsigned long)((t % 1000U) / 100U));
     BSP_LCD_SetFont(&Font12);
-    draw_field(&hdr_f, 4U, 10U, 28U, COLOR_TITLE, buf);
+    draw_field(&hdr_f, 4U, 10U, 30U, COLOR_TITLE, buf);   /* 30 x 7 px = 210 px */
     BSP_LCD_SetFont(FONT);
   }
 }

@@ -68,11 +68,40 @@ static const axis_hw_t hw[STEPPER_AXES] = {
 
 static axis_state_t st[STEPPER_AXES];
 
+/* Режим пина STEP переключается только битами MODER (AFR остаётся с AF таймера,
+ * его выставил HAL_TIM_MspPostInit). MODER общий для пинов порта (PB4 и PB7 -
+ * один регистр), поэтому RMW под запретом прерываний: вызывается и из ISR. */
+#define STEP_MODE_OUTPUT    1UL     /* GPIO Output, значение из ODR */
+#define STEP_MODE_AF        2UL     /* выход таймера */
+
+static void step_pin_mode(uint8_t axis, uint32_t mode)
+{
+  const axis_hw_t *h = &hw[axis];
+  uint32_t sh = (uint32_t)__builtin_ctz(h->step_pin) * 2UL;
+  uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  h->step_port->MODER = (h->step_port->MODER & ~(3UL << sh)) | (mode << sh);
+  __set_PRIMASK(primask);
+}
+
+/* STEP в простое: ODR=0 и режим Output -> пин активно держится в LOW. Выход
+ * таймера с отключённым каналом такой гарантии не даёт (AF без CCxE), а
+ * A4988 (в отличие от DRV8825) не имеет подтяжки на STEP и ловит наводки. */
+static void step_pin_idle(uint8_t axis)
+{
+  HAL_GPIO_WritePin(hw[axis].step_port, hw[axis].step_pin, GPIO_PIN_RESET);
+  step_pin_mode(axis, STEP_MODE_OUTPUT);
+}
+
 static void channel_stop(uint8_t axis)
 {
-  /* Выключает прерывание CC, выход канала и (если нет других каналов) счётчик.
-   * Выключенный канал отдаёт пин обратно GPIO (ODR=0) -> STEP=LOW. */
+  /* Выключает прерывание CC, выход канала и (если нет других каналов) счётчик,
+   * сбрасывает CNT и CCR (CCR=0 - даже при случайном запуске выход LOW) и
+   * отдаёт пин в GPIO Output LOW. Вызывается из ISR на спаде импульса. */
   (void)HAL_TIM_PWM_Stop_IT(hw[axis].htim, hw[axis].channel);
+  __HAL_TIM_SET_COMPARE(hw[axis].htim, hw[axis].channel, 0U);
+  __HAL_TIM_SET_COUNTER(hw[axis].htim, 0U);
+  step_pin_idle(axis);
 }
 
 void stepper_init(void)
@@ -171,8 +200,11 @@ static stepper_status_t move_impl(uint8_t axis, uint32_t steps, uint8_t dir, uin
   (void)HAL_TIM_GenerateEvent(t, TIM_EVENTSOURCE_UPDATE);     /* загрузить PSC */
   __HAL_TIM_CLEAR_FLAG(t, TIM_FLAG_UPDATE | h->cc_flag);
 
-  /* Старт: выход сразу HIGH (CNT=0 < CCR), спад по совпадению с CCR = 1 шаг. */
+  /* Пин - таймеру (канал ещё выключен, выход не двигается), затем старт:
+   * выход сразу HIGH (CNT=0 < CCR), спад по совпадению с CCR = 1 шаг. */
+  step_pin_mode(axis, STEP_MODE_AF);
   if (HAL_TIM_PWM_Start_IT(t, h->channel) != HAL_OK) {
+    step_pin_idle(axis);
     st[axis].busy      = 0;
     st[axis].remaining = 0;
     return STEPPER_ERR_BUSY;
@@ -437,10 +469,11 @@ stepper_status_t stepper_pin_test(uint8_t axis, uint32_t pulses, uint8_t *fault)
   st[axis].dir       = 0;
   st[axis].dir_valid = 1;
 
-  /* Вернуть STEP таймеру (как в HAL_TIM_MspPostInit), EN - как было. */
+  /* Вернуть AF (как в HAL_TIM_MspPostInit), EN - как было. */
   g.Mode      = GPIO_MODE_AF_PP;
   g.Alternate = h->step_af;
-  HAL_GPIO_Init(h->step_port, &g);
+  HAL_GPIO_Init(h->step_port, &g);            /* заодно вернуть AFR для step_pin_mode() */
+  step_pin_idle(axis);                        /* и сразу в простой: GPIO Output LOW */
   HAL_GPIO_WritePin(h->en_port, h->en_pin, st[axis].enabled ? GPIO_PIN_RESET : GPIO_PIN_SET);
   return STEPPER_OK;
 }

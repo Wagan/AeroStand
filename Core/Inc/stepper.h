@@ -5,6 +5,9 @@
   * STEP формируется таймером в режиме PWM (скважность ~50%): один период =
   * один импульс STEP = один шаг. Импульсы считаются в прерывании по
   * Capture/Compare (спад импульса), после последнего шага канал отключается.
+  *
+  * Пин STEP вне движения - GPIO Output LOW (активно держится в LOW, в т.ч. при
+  * ENABLE без MOVE); в AF таймера он переходит только на время MOVE.
   */
 #ifndef STEPPER_H
 #define STEPPER_H
@@ -129,8 +132,8 @@ void  stepper_get_limits(uint8_t axis, float *min_deg, float *max_deg);
   * Диагностика (блокирующая, ~2 мс на импульс): STEP временно переводится
   * в режим GPIO и дёргается вручную, без таймера; DIR=0, EN=LOW на время
   * теста. Каждое переключение STEP/DIR/EN проверяется чтением IDR, сбои -
-  * биты STEPPER_FAULT_* в *fault. После теста STEP возвращается таймеру,
-  * EN - в прежнее состояние, pos уменьшается на pulses.
+  * биты STEPPER_FAULT_* в *fault. После теста STEP - в простое (GPIO Output
+  * LOW, как всегда вне движения), EN - в прежнем состоянии, pos уменьшается на pulses.
   */
 stepper_status_t stepper_pin_test(uint8_t axis, uint32_t pulses, uint8_t *fault);
 

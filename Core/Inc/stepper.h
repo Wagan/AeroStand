@@ -129,6 +129,18 @@ float stepper_get_calibration(uint8_t axis);
 void  stepper_get_limits(uint8_t axis, float *min_deg, float *max_deg);
 
 /**
+  * Слежение за целью (JSET, потоковый режим): задать целевой угол оси без
+  * DONE. Угол зажимается в LIMITS оси. Ось стоит и цель отличается - запуск
+  * движения; ось уже движется - цель заменяется на лету (без остановки; при
+  * смене направления DIR переключается по спаду ближайшего импульса).
+  * STEPPER_ERR_DISABLED, если драйвер выключен.
+  */
+stepper_status_t stepper_set_target_angle(uint8_t axis, float angle_deg);
+
+/** 1, если JSET приходил последние ~1 с (для индикации LIVE на экране). */
+uint8_t stepper_live_active(void);
+
+/**
   * Диагностика (блокирующая, ~2 мс на импульс): STEP временно переводится
   * в режим GPIO и дёргается вручную, без таймера; DIR=0, EN=LOW на время
   * теста. Каждое переключение STEP/DIR/EN проверяется чтением IDR, сбои -

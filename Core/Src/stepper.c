@@ -48,6 +48,8 @@ typedef struct {
   volatile uint8_t  dir;
   volatile uint8_t  dir_valid;   /* было движение с момента включения */
   volatile uint8_t  notify;      /* по завершении выставлять done */
+  volatile uint8_t  track;       /* слежение (JSET): цель target можно менять на лету */
+  volatile int32_t  target;      /* цель слежения, шаги (абсолютная позиция) */
   volatile uint32_t freq;        /* Гц последнего движения */
   uint8_t           enabled;
   /* Калибровка (только RAM). */
@@ -67,6 +69,14 @@ static const axis_hw_t hw[STEPPER_AXES] = {
 };
 
 static axis_state_t st[STEPPER_AXES];
+
+/* Слежение (JSET): частота как у сценария - max(500 Гц, отставание x 50), до 5 кГц. */
+#define TRACK_FREQ_MIN_HZ    500UL
+#define TRACK_CATCHUP_PER_S  50UL
+#define LIVE_TIMEOUT_MS      1000UL     /* LIVE на экране, пока JSET приходят чаще */
+
+static uint32_t live_tick;
+static uint8_t  live_valid;
 
 /* Режим пина STEP переключается только битами MODER (AFR остаётся с AF таймера,
  * его выставил HAL_TIM_MspPostInit). MODER общий для пинов порта (PB4 и PB7 -
@@ -116,6 +126,8 @@ void stepper_init(void)
     st[a].done      = 0;
     st[a].dir       = 0;
     st[a].dir_valid = 0;
+    st[a].track     = 0;
+    st[a].target    = 0;
     st[a].freq      = 0;
     st[a].enabled   = 0;
     st[a].steps_per_deg = 1.0f;
@@ -190,6 +202,7 @@ static stepper_status_t move_impl(uint8_t axis, uint32_t steps, uint8_t dir, uin
   st[axis].remaining = steps;
   st[axis].done      = 0;
   st[axis].notify    = notify;
+  st[axis].track     = 0;       /* слежение включает только stepper_set_target_angle */
   st[axis].busy      = 1;
 
   /* Канал выключен: безопасно менять PSC/ARR/CCR и сбросить счётчик (UG). */
@@ -233,6 +246,7 @@ stepper_status_t stepper_stop(uint8_t axis)
     channel_stop(axis);
     st[axis].remaining = 0;
     st[axis].busy      = 0;
+    st[axis].track     = 0;
     st[axis].done      = 0;   /* аварийная остановка - не штатное завершение */
   }
   __set_PRIMASK(primask);
@@ -395,6 +409,58 @@ stepper_status_t stepper_move_to_angle_quiet(uint8_t axis, float angle_deg, uint
   return angle_impl(axis, angle_deg, freq_hz, 0U);
 }
 
+stepper_status_t stepper_set_target_angle(uint8_t axis, float angle_deg)
+{
+  if (axis >= STEPPER_AXES || !isfinite(angle_deg)) {
+    return (axis >= STEPPER_AXES) ? STEPPER_ERR_AXIS : STEPPER_ERR_PARAM;
+  }
+  if (!st[axis].enabled) {
+    return STEPPER_ERR_DISABLED;
+  }
+  /* Не ошибка, а зажим: джойстик не должен получать ERR LIMIT на краю хода. */
+  if (angle_deg < st[axis].angle_min) { angle_deg = st[axis].angle_min; }
+  if (angle_deg > st[axis].angle_max) { angle_deg = st[axis].angle_max; }
+
+  float target_f = angle_deg * st[axis].steps_per_deg;
+  if (target_f > 1.0e9f || target_f < -1.0e9f) {
+    return STEPPER_ERR_STEPS;
+  }
+  int32_t target = (int32_t)(target_f + (target_f >= 0.0f ? 0.5f : -0.5f)) + st[axis].zero_offset;
+
+  live_tick  = HAL_GetTick();
+  live_valid = 1;
+
+  stepper_status_t res = STEPPER_OK;
+  uint32_t primask = __get_PRIMASK();
+  __disable_irq();                 /* ISR спада импульса не должна влезть посередине */
+  if (st[axis].busy) {
+    /* Движется: не останавливаем, просто новая цель. Направление и остаток
+     * пересчитает ISR по спаду ближайшего импульса. */
+    st[axis].target = target;
+    st[axis].track  = 1;
+  } else {
+    int64_t delta = (int64_t)target - (int64_t)st[axis].pos;
+    if (delta != 0) {
+      uint64_t mag  = (delta > 0) ? (uint64_t)delta : (uint64_t)(-delta);
+      uint32_t freq = (mag > 1000000ULL) ? STEPPER_FREQ_MAX : (uint32_t)(mag * TRACK_CATCHUP_PER_S);
+      if (freq < TRACK_FREQ_MIN_HZ) { freq = TRACK_FREQ_MIN_HZ; }
+      if (freq > STEPPER_FREQ_MAX)  { freq = STEPPER_FREQ_MAX; }
+      res = move_impl(axis, (uint32_t)mag, (delta > 0) ? 1U : 0U, freq, 0U);
+      if (res == STEPPER_OK) {
+        st[axis].target = target;  /* до первого спада (>= полпериода) - мы ещё под __disable_irq */
+        st[axis].track  = 1;
+      }
+    }
+  }
+  __set_PRIMASK(primask);
+  return res;
+}
+
+uint8_t stepper_live_active(void)
+{
+  return (live_valid && (HAL_GetTick() - live_tick) < LIVE_TIMEOUT_MS) ? 1U : 0U;
+}
+
 int32_t stepper_steps_to_angle(uint8_t axis, float angle_deg)
 {
   if (axis >= STEPPER_AXES || !isfinite(angle_deg)) {
@@ -489,6 +555,26 @@ void HAL_TIM_PWM_PulseFinishedCallback(TIM_HandleTypeDef *htim)
       continue;
     }
     st[a].pos += st[a].dir ? 1 : -1;
+    if (st[a].track) {
+      /* Слежение: по спаду импульса сверяемся с актуальной целью. До следующего
+       * фронта STEP >= полпериода (100 мкс на 5 кГц) - DIR успевает установиться. */
+      int64_t delta = (int64_t)st[a].target - (int64_t)st[a].pos;
+      if (delta == 0) {
+        channel_stop(a);
+        st[a].remaining = 0;
+        st[a].busy      = 0;
+        st[a].track     = 0;
+        st[a].done      = st[a].notify;
+      } else {
+        uint8_t nd = (delta > 0) ? 1U : 0U;
+        if (nd != st[a].dir) {
+          HAL_GPIO_WritePin(hw[a].dir_port, hw[a].dir_pin, nd ? GPIO_PIN_SET : GPIO_PIN_RESET);
+          st[a].dir = nd;
+        }
+        st[a].remaining = (uint32_t)((delta > 0) ? delta : -delta);
+      }
+      continue;
+    }
     if (st[a].remaining > 0U) {
       st[a].remaining--;
     }

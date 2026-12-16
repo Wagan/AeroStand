@@ -75,7 +75,7 @@ enum { F_DRV, F_MOT, F_ANG, F_POS, F_DIR, F_RUN, F_COUNT };
 static field_t  axis_f[STEPPER_AXES][F_COUNT];
 static field_t  usb_f;
 static field_t  hdr_f;
-static uint8_t  hdr_play;          /* 0 - обычный заголовок, 1 - PLAY */
+static uint8_t  hdr_play;          /* 0 - обычный заголовок, 1 - PLAY, 2 - LIVE (JSET) */
 static uint8_t  lcd_ok;
 static uint32_t last_tick;
 
@@ -144,10 +144,11 @@ static void draw_frame(void)
   hdr_play = 0;
 }
 
-/* Заголовок: обычный (Font20) либо "AeroStand v<версия>  PLAY SS.Ts" (Font12) во время сценария. */
+/* Заголовок: обычный (Font20); "AeroStand v<версия>  PLAY SS.Ts" (Font12) во время
+ * сценария; "AeroStand v<версия>  LIVE" (Font12), пока идёт поток JSET. */
 static void update_header(void)
 {
-  uint8_t play = scenario_is_running();
+  uint8_t play = scenario_is_running() ? 1U : (stepper_live_active() ? 2U : 0U);
 
   if (play != hdr_play) {
     hdr_play = play;
@@ -163,9 +164,13 @@ static void update_header(void)
   }
   if (play) {
     char buf[48];                    /* с запасом под любую t; draw_field обрежет до поля */
-    uint32_t t = scenario_get_time_ms();
-    (void)snprintf(buf, sizeof(buf), LCD_TITLE "  PLAY %02lu.%lus",
-                   (unsigned long)(t / 1000U), (unsigned long)((t % 1000U) / 100U));
+    if (play == 1U) {
+      uint32_t t = scenario_get_time_ms();
+      (void)snprintf(buf, sizeof(buf), LCD_TITLE "  PLAY %02lu.%lus",
+                     (unsigned long)(t / 1000U), (unsigned long)((t % 1000U) / 100U));
+    } else {
+      (void)snprintf(buf, sizeof(buf), LCD_TITLE "  LIVE");
+    }
     BSP_LCD_SetFont(&Font12);
     draw_field(&hdr_f, 4U, 10U, 30U, COLOR_TITLE, buf);   /* 30 x 7 px = 210 px */
     BSP_LCD_SetFont(FONT);

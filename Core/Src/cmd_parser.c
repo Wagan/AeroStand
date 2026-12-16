@@ -23,6 +23,7 @@ extern USBD_HandleTypeDef hUsbDeviceHS;
 #define TX_CHUNK    64U         /* размер пакета USB FS */
 #define MAX_TOKENS  6U
 #define ANGLE_DEF_FREQ  500UL   /* Гц, если freq не указан */
+#define JSET_MAX_DEG    15.0f   /* JSET: углы зажимаются в +-15 градусов */
 
 /* ---- Кольцевые буферы (один писатель, один читатель) ---------------------- */
 
@@ -428,6 +429,26 @@ void cmd_execute(char *line)
     if (n != 1U) { reply_err("ARGS"); return; }
     (void)snprintf(buf, sizeof(buf), "SCOUNT %lu\n", (unsigned long)scenario_count());
     tx_put(buf);
+  }
+  else if (strcmp(cmd, "JSET") == 0) {
+    float ang[STEPPER_AXES];
+    if (n != 4U) { reply_err("ARGS"); return; }
+    if (!parse_float(tok[1], &ang[0]) || !parse_float(tok[2], &ang[1]) ||
+        !parse_float(tok[3], &ang[2])) {
+      reply_err("VALUE");
+      return;
+    }
+    if (scenario_is_running()) { reply_err("BUSY"); return; }   /* оси заняты сценарием */
+    for (uint8_t a = 0; a < STEPPER_AXES; a++) {                /* все или ничего */
+      if (!stepper_is_enabled(a)) { reply_err("DISABLED"); return; }
+    }
+    for (uint8_t a = 0; a < STEPPER_AXES; a++) {
+      if (ang[a] >  JSET_MAX_DEG) { ang[a] =  JSET_MAX_DEG; }
+      if (ang[a] < -JSET_MAX_DEG) { ang[a] = -JSET_MAX_DEG; }
+      stepper_status_t s = stepper_set_target_angle(a, ang[a]);
+      if (s != STEPPER_OK) { reply_stepper_err(s); return; }
+    }
+    tx_put("OK\n");                  /* без DONE: следующий JSET придёт через 30-50 мс */
   }
   else if (strcmp(cmd, "VERSION") == 0) {
     if (n != 1U) { reply_err("ARGS"); return; }

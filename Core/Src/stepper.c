@@ -70,9 +70,11 @@ static const axis_hw_t hw[STEPPER_AXES] = {
 
 static axis_state_t st[STEPPER_AXES];
 
-/* Слежение (JSET): частота как у сценария - max(500 Гц, отставание x 50), до 5 кГц. */
-#define TRACK_FREQ_MIN_HZ    500UL
-#define TRACK_CATCHUP_PER_S  50UL
+/* Слежение (JSET): фиксированная частота STEP, как у ANGLE по умолчанию. Нельзя
+ * считать её от отставания: при CAL 5.0 цель 15 град = 75 шагов -> 3.75 кГц со
+ * старта без рампы, мотор срывается и почти не двигается. Меняется только в
+ * простое (в пути ARR/PSC не трогаем); поднимать осторожно, проверяя на механике. */
+#define TRACK_FREQ_HZ        500UL
 #define LIVE_TIMEOUT_MS      1000UL     /* LIVE на экране, пока JSET приходят чаще */
 
 static uint32_t live_tick;
@@ -441,11 +443,8 @@ stepper_status_t stepper_set_target_angle(uint8_t axis, float angle_deg)
   } else {
     int64_t delta = (int64_t)target - (int64_t)st[axis].pos;
     if (delta != 0) {
-      uint64_t mag  = (delta > 0) ? (uint64_t)delta : (uint64_t)(-delta);
-      uint32_t freq = (mag > 1000000ULL) ? STEPPER_FREQ_MAX : (uint32_t)(mag * TRACK_CATCHUP_PER_S);
-      if (freq < TRACK_FREQ_MIN_HZ) { freq = TRACK_FREQ_MIN_HZ; }
-      if (freq > STEPPER_FREQ_MAX)  { freq = STEPPER_FREQ_MAX; }
-      res = move_impl(axis, (uint32_t)mag, (delta > 0) ? 1U : 0U, freq, 0U);
+      uint64_t mag = (delta > 0) ? (uint64_t)delta : (uint64_t)(-delta);
+      res = move_impl(axis, (uint32_t)mag, (delta > 0) ? 1U : 0U, TRACK_FREQ_HZ, 0U);
       if (res == STEPPER_OK) {
         st[axis].target = target;  /* до первого спада (>= полпериода) - мы ещё под __disable_irq */
         st[axis].track  = 1;
